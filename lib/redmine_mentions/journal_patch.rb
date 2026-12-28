@@ -1,24 +1,29 @@
 module RedmineMentions
   module JournalPatch
+    def self.mentioned_users(notes, users, trigger)
+      by_login = {}
+      users.each do |user|
+        by_login[user.login] = user if user.type == 'User' && !user.mail.to_s.empty?
+      end
+
+      # Match the whole login before looking it up, so @jony cannot win
+      # over @jony.forester just because it appears first in the project.
+      notes.scan(/\B#{Regexp.escape(trigger)}([[:alnum:]_@.\-]+)/).map do |login,|
+        # Prefer a literal login, then allow sentence-ending periods.
+        by_login[login] || by_login[login.sub(/\.+\z/, '')]
+      end.compact
+    end
+
     def self.included(base)
       base.class_eval do
         after_create :send_mail
-        
+
         def send_mail
-          if self.journalized.is_a?(Issue) && self.notes.present?
-            issue = self.journalized
-            project=self.journalized.project
-            users=project.users.to_a.delete_if{|u| (u.type != 'User' || u.mail.empty?)}
-            users_regex=users.collect{|u| "#{Setting.plugin_redmine_mentions['trigger']}#{u.login}"}.join('|')
-            regex_for_email = '\B('+users_regex+')\b'
-            regex = Regexp.new(regex_for_email)
-            mentioned_users = self.notes.scan(regex)
-            mentioned_users.each do |mentioned_user|
-              username = mentioned_user.first[1..-1]
-              if user = User.find_by_login(username)
-                MentionMailer.notify_mentioning(issue, self, user).deliver
-              end
-            end
+          return unless journalized.is_a?(Issue) && notes.present?
+
+          trigger = Setting.plugin_redmine_mentions['trigger']
+          JournalPatch.mentioned_users(notes, journalized.project.users, trigger).each do |user|
+            MentionMailer.notify_mentioning(journalized, self, user).deliver
           end
         end
       end
